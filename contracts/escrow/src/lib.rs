@@ -2815,7 +2815,7 @@ impl Commitment {
 /// version-3 commitment without an allocation root settles. Every existing
 /// field keeps its name and meaning.
 ///
-/// **Version 5 (#411)**: adds `evidence: Option<DeliveryEvidence>` to
+/// **Version 5 (#411)**: adds `evidence: EvidenceRecord` to
 /// `CommitmentDelivery`. It is `None` until delivery is confirmed, and stays
 /// `None` when the operator confirmed with plain `confirm_delivery`. Every
 /// existing field keeps its name and meaning.
@@ -2973,9 +2973,35 @@ pub struct CommitmentDelivery {
     pub delivered_quantity: u32,
     pub grade_index: u32,
     pub settlement_bps: u32,
-    /// The quality evidence committed with the attestation (#411); `None`
-    /// before delivery and after a plain `confirm_delivery`.
-    pub evidence: Option<DeliveryEvidence>,
+    /// The quality evidence committed with the attestation (#411);
+    /// `NotRecorded` before delivery and after a plain `confirm_delivery`.
+    pub evidence: EvidenceRecord,
+}
+
+/// Whether quality evidence was committed with the delivery attestation, as
+/// the commitment view reports it (#411).
+///
+/// An enum rather than `Option<DeliveryEvidence>`: the SDK cannot convert an
+/// `Option` of a custom type to XDR when it is a field of a
+/// `#[contracttype]` struct, so the view could not be built in tests or
+/// decoded by tooling that goes through `ScVal`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvidenceRecord {
+    /// No evidence: delivery not yet confirmed, or confirmed with plain
+    /// `confirm_delivery`.
+    NotRecorded,
+    /// The evidence `confirm_delivery_with_evidence` committed.
+    Recorded(DeliveryEvidence),
+}
+
+impl From<Option<DeliveryEvidence>> for EvidenceRecord {
+    fn from(evidence: Option<DeliveryEvidence>) -> Self {
+        match evidence {
+            Some(e) => EvidenceRecord::Recorded(e),
+            None => EvidenceRecord::NotRecorded,
+        }
+    }
 }
 
 /// Highest moisture reading `DeliveryEvidence` accepts: 10_000 basis points
@@ -3166,7 +3192,7 @@ impl CommitmentView {
                 delivered_quantity: c.delivered_quantity,
                 grade_index: c.grade_index,
                 settlement_bps: c.settlement_bps,
-                evidence,
+                evidence: evidence.into(),
             },
             fx: CommitmentFx {
                 configured: oracle_configured,
