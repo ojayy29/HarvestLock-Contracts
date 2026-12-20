@@ -1416,3 +1416,71 @@ fn an_arbiter_ruling_unwinds_the_pool_and_pays_principal_and_yield() {
         y.assert_conserved();
     }
 }
+
+/// Advances paid per member (#384) with a yield strategy. At lock the
+/// deposit tranche 2 does not need yet is supplied, so when tranche 2 is
+/// claimed the members' half of it is still in the pool alongside the
+/// cooperative's. Liquid principal leaves out what the contract holds for
+/// members, so the claim withdraws both halves: the cooperative is paid in
+/// full, and every member can then claim from liquid tokens.
+#[test]
+fn advance_shares_held_for_members_are_withdrawn_from_the_pool() {
+    use common::{allocation_tree, MemberLeaf};
+    use harvestlock_escrow::{AllocationMember, PayoutRung};
+
+    let y = plain(Terms::default().payout(PayoutRung::MemberClaims, 0, 0));
+    let w = &y.w;
+    w.contract
+        .configure_yield(&cfg(&y, 10_000, YieldRecipient::Buyer, LossBearer::Buyer));
+    // Two members of 2,500 bps: half of each payment is held for them.
+    let leaves: std::vec::Vec<MemberLeaf> = (1..=2u8)
+        .map(|n| MemberLeaf {
+            member_hash: BytesN::from_array(&w.env, &[n; 32]),
+            share_bps: 2_500,
+            wallet: Address::generate(&w.env),
+        })
+        .collect();
+    let mut allocation = Vec::new(&w.env);
+    for l in &leaves {
+        allocation.push_back(AllocationMember {
+            member_hash: l.member_hash.clone(),
+            share_bps: l.share_bps,
+        });
+    }
+    w.contract.set_allocation(&allocation);
+    let (root, proofs) = allocation_tree(&w.env, &leaves);
+    w.contract.set_allocation_root(&root);
+
+    w.contract.lock();
+    assert_eq!(y.pos(), IDLE);
+    w.contract.release_advance_1();
+    w.contract.claim_advance_1();
+    w.contract.mark_checkpoint();
+    w.contract.release_advance_2();
+    w.contract.claim_advance_2();
+
+    // Each tranche paid the cooperative half: 75,000 + 75,000.
+    assert_eq!(y.bal(&w.cooperative), TRANCHE);
+    assert!(w.contract.get_yield_state().pending.is_empty());
+    // Tranche 2 came back from the pool in full, and the contract holds
+    // exactly the members' 150,000.
+    assert_eq!(y.pos(), 0);
+    assert_eq!(y.bal(&w.contract.address), TRANCHE);
+    assert_eq!(w.contract.get_member_pool().unwrap().remaining, TRANCHE);
+    for (i, l) in leaves.iter().enumerate() {
+        let paid = w
+            .contract
+            .claim_share(&l.member_hash, &l.share_bps, &l.wallet, &proofs[i]);
+        assert_eq!(paid, TRANCHE / 2);
+    }
+    assert_eq!(y.bal(&w.contract.address), 0);
+    // Conservation, counting the members' wallets too.
+    let members: i128 = leaves.iter().map(|l| y.bal(&l.wallet)).sum();
+    assert_eq!(members, TRANCHE);
+    let held = y.bal(&w.buyer)
+        + y.bal(&w.cooperative)
+        + y.bal(&w.contract.address)
+        + y.bal(&y.pool.address)
+        + members;
+    assert_eq!(held, y.minted);
+}

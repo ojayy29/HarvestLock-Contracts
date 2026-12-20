@@ -1,0 +1,68 @@
+# Nightly high-iteration run of the member payout conservation property test
+# (issue #386, contracts/escrow/tests/member_payout_conservation.rs).
+#
+# Pull requests run the test on a fixed seed so every PR sees the same cases.
+# This job runs many more cases on a new seed each night, so the search keeps
+# widening. When it finds a failure, proptest shrinks it and writes the case to
+# member_payout_conservation.proptest-regressions, which is uploaded as an
+# artifact: commit that file with the fix, and every later run replays it first.
+
+name: member-payouts-nightly
+
+on:
+  schedule:
+    # 02:41 UTC daily, an odd minute away from the top-of-hour runner crush.
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: "Contract-level cases to run"
+        required: false
+        default: "512"
+
+permissions:
+  contents: read
+
+jobs:
+  conservation:
+    name: member payout conservation, many cases
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PROPTEST_CASES: ${{ github.event.inputs.cases || '512' }}
+      # A new seed every run; printed below so a failure can be replayed with
+      # MEMBER_PAYOUT_SEED=<seed> locally.
+      MEMBER_PAYOUT_SEED: ${{ github.run_id }}
+      # Shrink failures fully at night; PR runs cap it at 10 s.
+      MEMBER_PAYOUT_SHRINK_SECS: "600"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Seed
+        run: echo "MEMBER_PAYOUT_SEED=$MEMBER_PAYOUT_SEED PROPTEST_CASES=$PROPTEST_CASES"
+
+      - name: cargo test --test member_payout_conservation
+        working-directory: contracts/escrow
+        run: cargo test --locked --test member_payout_conservation --verbose
+
+      - name: Upload the shrunk failing case
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: member-payout-proptest-regressions
+          path: contracts/escrow/tests/member_payout_conservation.proptest-regressions
+          if-no-files-found: ignore

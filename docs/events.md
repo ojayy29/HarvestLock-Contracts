@@ -163,7 +163,7 @@ indexed topic you want to narrow.
 | `arbiter_bond_forfeited` | `forfeit_arbiter_bond` | after a no-show arbiter's bond is forfeited and fees are refunded |
 | `fx_resolved` | `resolve_fx_shortfall` | once, after the oracle conversion is recorded |
 | `fx_quote_stale_changed` | `refresh_fx_quote_status` | only when the stale flag actually flips |
-| `delivery_confirmed` | `confirm_delivery` | after the operator's attestation |
+| `delivery_confirmed` | `confirm_delivery`, `confirm_delivery_with_evidence` | after the operator's attestation |
 | `allocation_recorded` | `set_allocation` | after the ledger is stored |
 | `allocation_root_set` | `set_allocation_root` | after the member wallet root is committed (#388) |
 | `member_pool_funded_event` | `settle` (Rungs 2/3) | when the members' part of the payment is held back as a claimable pool (#388, #378) |
@@ -411,10 +411,18 @@ shortfall refund).
 ### `delivery_confirmed`
 
 - Topics: `[symbol("delivery_confirmed"), grade_index: u32 @topic]`
-- Data: `{ delivered_quantity: u32, settlement_bps: u32 }`
-- Emitted by `confirm_delivery`. These three values are the trust anchor for
-  every downstream payout calculation; per-member allocation hashes stay
-  off-chain (see `docs/allocation-salt-analysis.md`).
+- Data: `{ delivered_quantity: u32, settlement_bps: u32, evidence: Option<DeliveryEvidence> }`
+- Emitted by `confirm_delivery` and `confirm_delivery_with_evidence`. These
+  three values are the trust anchor for every downstream payout calculation;
+  per-member allocation hashes stay off-chain (see
+  `docs/allocation-salt-analysis.md`).
+- `evidence` (#411) is `None` (`Void`) after `confirm_delivery`. After
+  `confirm_delivery_with_evidence` it is
+  `{ aflatoxin_ppb: u32, evidence_hash: BytesN<32>, moisture_bp: u32 }`: the
+  aflatoxin result in parts per billion, the SHA-256 of the lab sheet or other
+  documents kept off chain, and the moisture reading in basis points. Indexers
+  written before #411 that read the data map by key keep working; ones that
+  check the map's size must accept the third key.
 - RPC filter (all): `topics: [["AAAADwAAABJkZWxpdmVyeV9jb25maXJtZWQAAA=="]]`
 
 ### `allocation_recorded`
@@ -439,11 +447,18 @@ shortfall refund).
 - The Rust type is `MemberPoolFundedEvent`, hence the topic. In Rung 2 `amount` is the allocated share of the payment; in Rung 3 it is the payment less the cooperative's margin (`transparency-ladder.md` §14). The rest of the payment goes to the cooperative in the same call as a `coop_pay` `payout`.
 - RPC filter (all): `topics: [["AAAADwAAABhtZW1iZXJfcG9vbF9mdW5kZWRfZXZlbnQ="]]`
 
+### `member_advance_funded`
+
+- Topics: `[symbol("member_advance_funded"), tranche: u32 @topic]`
+- Data: `{ amount: i128, pool_funded: i128 }`
+- Emitted when an advance tranche is claimed on a commitment with an allocation root (#384, `transparency-ladder.md` §7a): `amount` is the members' part of the tranche, kept in the contract for them to claim, and `pool_funded` the pool's running total. It comes just before the tranche's `tranche_claimed`, whose `amount` is still the whole tranche; the cooperative received the difference. An API issuing vouchers on observed claims sizes the cooperative's vouchers from that difference.
+- RPC filter (all): `topics: [["AAAADwAAABVtZW1iZXJfYWR2YW5jZV9mdW5kZWQAAAA="]]`
+
 ### `share_claimed`
 
 - Topics: `[symbol("share_claimed"), member_hash: BytesN<32> @topic, wallet: Address @topic]`
 - Data: `{ amount: i128, pool_remaining: i128 }`
-- `amount = floor(funded × share_bps / total_share_bps)`. `pool_remaining` lets an indexer reconcile without replaying every claim.
+- `amount = floor(funded × share_bps / total_share_bps)` less what the member was already paid by earlier claims of advance shares (#384). `pool_remaining` lets an indexer reconcile without replaying every claim.
 - RPC filter (all): `topics: [["AAAADwAAAA1zaGFyZV9jbGFpbWVkAAAA"]]`
 
 ### `share_pushed`

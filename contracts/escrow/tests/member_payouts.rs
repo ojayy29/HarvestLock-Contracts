@@ -33,9 +33,12 @@ const TOTAL: i128 = 1_000_003;
 /// What `settle` owes the cooperative at full delivery: `TOTAL` less the two
 /// 15% advances (`150,000` each, floored) already claimed.
 const SETTLEMENT: i128 = 700_003;
-/// Three members of 3,333 bps each: 99.99% of the payment is allocated. In
-/// Rung 3 with no margin each is paid floor(700,003 × 3,333 / 9,999) =
-/// floor(233,334.33) = 233,334; with a 5% margin, 221,667.
+/// Three members of 3,333 bps each: 99.99% of the payment is allocated.
+///
+/// Since #384 the advances are split by the same rule as the settlement, so
+/// a member's share is of all three payments. In Rung 3 with no margin the
+/// members get everything, 1,000,003, and each is paid floor(1,000,003 ×
+/// 3,333 / 9,999) = floor(333,334.33) = 333,334; with a 5% margin, 316,667.
 const SHARE: u32 = 3_333;
 
 /// A contract wallet (`C...`): a member's wallet may be a contract.
@@ -172,12 +175,16 @@ fn rung_2_holds_the_allocated_share_for_member_claims() {
     let before = w.token.balance(&w.cooperative);
     w.contract.settle();
 
-    // pool = floor(700,003 × 9,999 / 10,000) = floor(699,932.9997).
-    assert_eq!(w.contract.get_member_pool().unwrap().remaining, 699_932);
+    // Settlement part = floor(700,003 × 9,999 / 10,000) = floor(699,932.9997);
+    // each advance added floor(150,000 × 9,999 / 10,000) = 149,985 (#384).
+    assert_eq!(
+        w.contract.get_member_pool().unwrap().remaining,
+        699_932 + 2 * 149_985
+    );
     assert_eq!(w.token.balance(&w.cooperative) - before, 71);
-    // Each: floor(699,932 × 3,333 / 9,999) = floor(233,310.67).
+    // Each: floor(999,902 × 3,333 / 9,999) = floor(333,300.67).
     for (i, l) in leaves.iter().enumerate() {
-        assert_eq!(claim(&w, l, &proofs[i]), 233_310);
+        assert_eq!(claim(&w, l, &proofs[i]), 333_300);
     }
     // Rung 2 is pull only.
     assert_eq!(
@@ -202,11 +209,15 @@ fn rung_3_pays_the_margin_pushes_members_and_falls_back_to_the_cooperative() {
 
     let coop_before = w.token.balance(&w.cooperative);
     w.contract.settle();
-    // margin = floor(700,003 × 500 / 10,000) = 35,000; pool = 665,003.
+    // margin = floor(700,003 × 500 / 10,000) = 35,000; settlement part
+    // 665,003. Each advance kept its 7,500 margin and added 142,500 (#384).
     assert_eq!(w.token.balance(&w.cooperative) - coop_before, 35_000);
-    assert_eq!(w.contract.get_member_pool().unwrap().remaining, 665_003);
+    assert_eq!(
+        w.contract.get_member_pool().unwrap().remaining,
+        665_003 + 2 * 142_500
+    );
 
-    // Each: floor(665,003 × 3,333 / 9,999) = floor(221,667.67) = 221,667.
+    // Each: floor(950,003 × 3,333 / 9,999) = floor(316,667.67) = 316,667.
     let page = entries(
         &w.env,
         &[
@@ -221,21 +232,21 @@ fn rung_3_pays_the_margin_pushes_members_and_falls_back_to_the_cooperative() {
         SharePushed {
             member_hash: leaves[0].member_hash.clone(),
             wallet: leaves[0].wallet.clone(),
-            amount: 221_667,
+            amount: 316_667,
         }
     ));
     assert!(emitted(
         &w,
         ShareToCooperative {
             member_hash: leaves[1].member_hash.clone(),
-            amount: 221_667,
+            amount: 316_667,
         }
     ));
-    assert_eq!(w.token.balance(&leaves[0].wallet), 221_667);
+    assert_eq!(w.token.balance(&leaves[0].wallet), 316_667);
     assert!(!w.contract.has_claimed(&leaves[2].member_hash));
 
     // The unbound member pulls instead.
-    assert_eq!(claim(&w, &leaves[2], &proofs[2]), 221_667);
+    assert_eq!(claim(&w, &leaves[2], &proofs[2]), 316_667);
     // Pushing the same page again pays nobody twice.
     assert_eq!(w.contract.push_shares(&page), 0);
 
@@ -252,7 +263,7 @@ fn rung_3_pays_the_margin_pushes_members_and_falls_back_to_the_cooperative() {
     // margin + member 2's fallback + the remainder.
     assert_eq!(
         w.token.balance(&w.cooperative) - coop_before,
-        35_000 + 221_667 + 2
+        35_000 + 316_667 + 2
     );
 }
 
@@ -378,7 +389,7 @@ fn a_push_skips_entries_it_cannot_verify() {
     let good = entry(&leaves[0], &proofs[0]);
     let page = entries(&w.env, &[wrong_share, wrong_proof, wrong_wallet, good]);
     assert_eq!(w.contract.push_shares(&page), 1);
-    assert_eq!(w.token.balance(&leaves[0].wallet), 233_334);
+    assert_eq!(w.token.balance(&leaves[0].wallet), 333_334);
     assert!(!w.contract.has_claimed(&leaves[2].member_hash));
 }
 
@@ -515,7 +526,7 @@ fn re_binding_cannot_redirect_a_share() {
     let page = entries(&w.env, &[entry(&leaves[0], &proofs[0]), redirected]);
     assert_eq!(w.contract.push_shares(&page), 0);
     assert_eq!(w.token.balance(&elsewhere), 0);
-    assert_eq!(claim(&w, &leaves[0], &proofs[0]), 233_334);
+    assert_eq!(claim(&w, &leaves[0], &proofs[0]), 333_334);
 }
 
 #[test]
@@ -534,14 +545,14 @@ fn a_contract_wallet_can_be_bound_and_pushed_to() {
             .push_shares(&entries(&w.env, &[entry(&leaves[0], &proofs[0])])),
         1
     );
-    assert_eq!(w.token.balance(&wallet), 233_334);
+    assert_eq!(w.token.balance(&wallet), 333_334);
 }
 
 // ===========================================================================
 // #377 — rounding: floored, order-free, remainder disclosed
 // ===========================================================================
 
-/// Rung 2 on the fixture deal: 3 × 233,310 claimed, 2 units of remainder
+/// Rung 2 on the fixture deal: 3 × 333,300 claimed, 2 units of remainder
 /// swept to the cooperative and disclosed.
 #[test]
 fn the_rounding_remainder_is_swept_and_disclosed() {
@@ -583,7 +594,7 @@ fn the_remainder_is_disclosed_apart_from_unclaimed_shares() {
     claim(&w, &leaves[0], &proofs[0]);
     claim(&w, &leaves[1], &proofs[1]);
     close_window(&w);
-    assert_eq!(w.contract.sweep_member_pool(), 233_310 + 2);
+    assert_eq!(w.contract.sweep_member_pool(), 333_300 + 2);
     assert!(emitted(
         &w,
         AllocationRemainder {
@@ -631,9 +642,10 @@ fn reordering_the_member_list_changes_no_payout() {
             .collect();
         roots.push(allocation_tree(&w.env, &fixed).0.to_array());
     }
-    // pool = 700,003 (all 10,000 bps allocated);
-    // floor(700,003 × s / 10,000) for s = 1,234 / 5,001 / 3,765.
-    let expected = std::vec![86_380i128, 350_071, 263_551];
+    // pool = 1,000,003, the two advances and the settlement (all 10,000 bps
+    // allocated, #384); floor(1,000,003 × s / 10,000) for s = 1,234 / 5,001
+    // / 3,765.
+    let expected = std::vec![123_400i128, 500_101, 376_501];
     for amounts in &paid {
         assert_eq!(amounts, &expected);
     }
@@ -730,16 +742,17 @@ fn members_claim_against_a_200_member_root() {
     let proofs = commit(&w, &leaves);
     w.drive_to_delivered();
     w.contract.settle();
-    // pool = 700,003; each = floor(700,003 × 50 / 10,000) = 3,500.
-    assert_eq!(claim(&w, &leaves[0], &proofs[0]), 3_500);
-    assert_eq!(claim(&w, &leaves[199], &proofs[199]), 3_500);
+    // pool = 1,000,003 (advances and settlement, #384); each =
+    // floor(1,000,003 × 50 / 10,000) = 5,000.
+    assert_eq!(claim(&w, &leaves[0], &proofs[0]), 5_000);
+    assert_eq!(claim(&w, &leaves[199], &proofs[199]), 5_000);
     assert!(emitted(
         &w,
         ShareClaimed {
             member_hash: leaves[199].member_hash.clone(),
             wallet: leaves[199].wallet.clone(),
-            amount: 3_500,
-            pool_remaining: 700_003 - 7_000,
+            amount: 5_000,
+            pool_remaining: 1_000_003 - 10_000,
         }
     ));
 }

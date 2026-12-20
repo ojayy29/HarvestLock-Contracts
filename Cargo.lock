@@ -1061,6 +1061,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "harvestlock-receipt-token"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
+
+[[package]]
+name = "harvestlock-receipts"
+version = "0.1.0"
+dependencies = [
+ "harvestlock-receipt-token",
+ "soroban-sdk",
+]
+
+[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

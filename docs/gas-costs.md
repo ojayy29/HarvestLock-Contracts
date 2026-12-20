@@ -354,6 +354,73 @@ making the `settle` figure look better than the commitment it claims to model.
 
 ---
 
+## Member payout paths vs per-transaction limits — `tests/member_payout_limits.rs` (#387)
+
+The paths direct member payouts add (#376–#379, #384, #385), each at its
+largest legal input, metered by the host and asserted to stay within **80% of
+every per-transaction limit**. Anything over that fails `cargo test`, and so
+CI. The limits are the ones in the table above, plus the contract events
+limit: `ConfigSettingContractEventsV0.txMaxContractEventsSizeBytes`, 16,384
+bytes, the value `soroban-sdk` 30.0.0 enforces in
+`InvocationResourceLimits::mainnet()` and the one Stellar Lab's network-limits
+page shows.
+
+Measured 2026-12-19, host model (`env.cost_estimate()`), on a deal with 200
+members of 50 bps:
+
+- **Advance into pool:** `claim_advance_1` at Rung 3 with a root, the members'
+  part kept in the contract (#384).
+- **Early claim:** a member's first `claim_share` before settlement, which
+  writes their paid total and sets the early-claims flag.
+- **`settle`, 200 opted in:** Rung 3, all 200 members bound for pushes, both
+  advances already in the pool.
+- **Push page (20):** a full `push_shares` page of `MAX_PUSH_SHARES` after
+  early claims, so every entry also reads the member's paid total, and 20
+  `share_pushed` events.
+- **Claim, 1,000-member proof:** `claim_share` against a root over 1,000
+  members, a 10-sibling proof. The contract never enumerates the tree, so only
+  depth matters; a longer proof costs only the member who sends it.
+- **Sweep, 200:** `sweep_member_pool` reads the 200-member list to disclose the
+  rounding remainder.
+- **Entitlement view, 200:** `get_member_entitlement` (#385) scans the list too.
+  It is run by simulation, but simulation is bounded by the same limits.
+
+| Metric | Advance into pool | Early claim | `settle`, 200 opted in | Push page (20) | Claim, 1,000-member proof | Sweep, 200 | Entitlement view, 200 | Limit | Worst used |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| instructions | 2,233,618 | 2,799,795 | 2,006,565 | 27,357,357 | 1,606,380 | 2,139,646 | 2,048,287 | 400,000,000 | 6.8% |
+| memory bytes | 1,619,370 | 1,868,411 | 1,474,111 | 12,108,295 | 1,159,239 | 1,190,949 | 1,116,434 | 41,943,040 | 28.9% |
+| read entries | 8 | 10 | 6 | 85 | 9 | 6 | 5 | 200 | 42.5% |
+| read bytes (restore floor) | 20,100 | 20,100 | 20,100 | 20,100 | 20,100 | 20,100 | 20,100 | 200,000 | 10.1% |
+| write entries | 4 | 5 | 3 | 42 | 5 | 3 | 0 | 200 | 21.0% |
+| write bytes | 3,180 | 3,376 | 3,148 | 10,204 | 3,308 | 2,944 | 0 | 132,096 | 7.7% |
+| ledger entry bytes | 20,100 | 20,100 | 20,100 | 20,100 | 20,100 | 20,100 | 20,100 | 65,536 | 30.7% |
+| event bytes | 600 | 484 | 760 | 8,720 | 484 | 588 | 0 | 16,384 | **53.2%** |
+| transaction bytes (modelled) | 1,084 | 1,500 | 1,076 | 10,932 | 1,580 | 1,088 | 1,132 | 132,096 | 8.3% |
+| footprint entries | 12 | 15 | 9 | 127 | 14 | 9 | 5 | 400 | 31.8% |
+
+Reading it:
+
+- **The push page is the path to watch.** It carries 53% of the event-size
+  limit and 42.5% of the read entries. Each pushed member costs about 430 event
+  bytes and four entries, so `MAX_PUSH_SHARES` could not double without
+  crossing the event limit. Keep the cap at 20 unless the event shape shrinks.
+- **The 200-member list is the largest entry any of these read** (20,100
+  bytes, 30.7% of the entry limit), and every path that loads it pays for it.
+  The ledger-entry and restore-floor rows are the same entry.
+- **Amendments are not measured** because this contract has no amendment path
+  (`authorization-matrix.md` §3.2). #380 proposes one; when it lands it needs a
+  row here.
+- What these figures are, and are not, is the same as for the table above:
+  native execution under the test host, which understates WASM CPU somewhat;
+  the 80% bound is there to absorb that.
+
+### Reproduce
+
+```bash
+cargo test --locked -p harvestlock-escrow --test member_payout_limits -- --nocapture --test-threads=1
+```
+
+
 ## Oracle group — `oracle_rate`, `resolve_fx_shortfall` against the real Reflector — `tests/reflector_oracle_costs.rs`
 
 Every other oracle measurement in this repo, including the `budget.rs` rows

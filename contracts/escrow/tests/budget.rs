@@ -104,6 +104,7 @@ const PUBLIC_METHODS: &[&str] = &[
     "get_allocation_root",
     "get_member_pool",
     "has_claimed",
+    "get_member_entitlement",
     "quote_share",
     "claim_share",
     "sweep_member_pool",
@@ -792,6 +793,33 @@ fn record_all() -> std::vec::Vec<(&'static str, Sample)> {
         // this size, though the call itself is far inside the network limits
         // (`docs/gas-costs.md`). Same figures, measured with the limit lifted.
         rec.measure_unbounded(&s, "push_shares_page", || s.contract.push_shares(&full));
+    }
+
+    // --- advances paid per member (#384) and the entitlement view (#385) -----
+    {
+        let s = scene_with(false, PayoutRung::MemberClaims, 0);
+        let (members, leaves) = members_200(&s.env);
+        s.env.cost_estimate().budget().reset_unlimited();
+        s.contract.set_allocation(&members);
+        let (root, proofs) = allocation_tree(&s.env, &leaves);
+        s.contract.set_allocation_root(&root);
+        s.contract.lock();
+        s.contract.release_advance_1();
+        rec.measure(&s, "claim_advance_1_member_pool", || {
+            s.contract.claim_advance_1()
+        });
+        let first = &leaves[0];
+        rec.measure(&s, "claim_share_before_settlement", || {
+            s.contract.claim_share(
+                &first.member_hash,
+                &first.share_bps,
+                &first.wallet,
+                &proofs[0],
+            )
+        });
+        rec.measure(&s, "get_member_entitlement", || {
+            s.contract.get_member_entitlement(&first.member_hash)
+        });
     }
 
     // --- funding and the advance tranches -----------------------------------

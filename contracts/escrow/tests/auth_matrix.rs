@@ -24,8 +24,8 @@ use common::{world, World, CONTRACTED_QUANTITY, DELIVERY_WINDOW, GRADE_PRICE_BPS
 use harvestlock_escrow::testutils::test_meta;
 use harvestlock_escrow::PayoutRung;
 use harvestlock_escrow::{
-    AllocationMember, ArbiterConfig, CommitmentTerms, DisputeReason, EscrowContract,
-    EscrowContractClient, OracleConfig, RulingOutcome,
+    AllocationMember, ArbiterConfig, CommitmentTerms, DeliveryEvidence, DisputeReason,
+    EscrowContract, EscrowContractClient, OracleConfig, RulingOutcome,
 };
 use soroban_sdk::testutils::{Address as _, AuthorizedFunction};
 use soroban_sdk::{token, Address, BytesN, Env, Symbol};
@@ -462,6 +462,28 @@ fn confirm_delivery_requires_exactly_warehouse() {
         &w.contract.address,
         &[&w.warehouse],
         "confirm_delivery",
+    );
+}
+
+#[test]
+fn confirm_delivery_with_evidence_requires_exactly_warehouse() {
+    let w = world(1_500, 2_000);
+    drive_to_remainder_funded(&w);
+    let _ = w.env.auths();
+    w.contract.confirm_delivery_with_evidence(
+        &CONTRACTED_QUANTITY,
+        &0,
+        &DeliveryEvidence {
+            moisture_bp: 1_300,
+            aflatoxin_ppb: 6,
+            evidence_hash: BytesN::from_array(&w.env, &[0x11u8; 32]),
+        },
+    );
+    assert_exact_signers(
+        &w.env,
+        &w.contract.address,
+        &[&w.warehouse],
+        "confirm_delivery_with_evidence",
     );
 }
 

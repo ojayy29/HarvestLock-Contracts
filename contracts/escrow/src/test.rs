@@ -5763,6 +5763,7 @@ fn delivery_confirmed_event(
         grade_index,
         delivered_quantity,
         settlement_bps,
+        evidence: None,
     }
     .to_xdr(&s.env, &s.contract.address)
 }
@@ -8354,12 +8355,12 @@ fn settlement_withholds_the_members_share_of_the_payout() {
     let (s, _leaves, _proofs) = rung2_settled([3_000, 2_000, 1_000]);
     let pool = s.contract.get_member_pool().unwrap();
 
-    // The pool is a share of the *settlement payment*, not of the whole
-    // commitment: the advance tranches were disbursed long before, and
-    // re-allocating money that has already left escrow is not something
-    // `settle` could do even if it wanted to (transparency-ladder.md §7).
+    // The pool is the members' part of each payment to the cooperative's
+    // side: each advance as it was claimed (#384), then the settlement
+    // payment. Each part is floored on its own (transparency-ladder.md §7).
     let settlement = s.total_amount - deposit_amount(s.total_amount, 1_500, 2_000);
-    assert_eq!(pool.remaining, settlement * 6_000 / 10_000);
+    let advances = s.bps(1_500) * 6_000 / 10_000 + s.bps(2_000) * 6_000 / 10_000;
+    assert_eq!(pool.remaining, advances + settlement * 6_000 / 10_000);
     assert_eq!(pool.claimed_count, 0);
     // The contract still holds exactly the members' part.
     assert_eq!(s.token.balance(&s.contract.address), pool.remaining);
@@ -8391,11 +8392,11 @@ fn the_cooperative_is_paid_the_settlement_minus_the_pool() {
 
     let coop_before = s.token.balance(&s.cooperative);
     s.contract.settle();
-    let pool = s.contract.get_member_pool().unwrap().remaining;
     let settlement = s.total_amount - deposit_amount(s.total_amount, 1_500, 2_000);
+    let settlement_part = settlement * 6_000 / 10_000;
     assert_eq!(
         s.token.balance(&s.cooperative) - coop_before,
-        settlement - pool,
+        settlement - settlement_part,
         "the cooperative receives the settlement less the members' part"
     );
 }

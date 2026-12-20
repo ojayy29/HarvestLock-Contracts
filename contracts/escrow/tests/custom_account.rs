@@ -37,6 +37,7 @@
 //! | cooperative        | `reassign_buyer`, `flag_dispute`, `resolve_dispute` |
 //! | buyer              | `initialize`, `lock`, `claim_advance_1/2`, `fund_remainder` (nested token pull), `confirm_delivery`, `settle` |
 //! | buyer              | `cancel`, then confirm the below-threshold rejection and the 2-of-3 acceptance |
+//! | warehouse operator | `mark_checkpoint`, `flag_dispute`, `resolve_dispute`, `confirm_delivery`, across a signer rotation (#410) |
 //!
 //! The rejection cases are not simulated contract errors: the host aborts the
 //! invocation because `__check_auth` returns `ThresholdNotMet`, and the suite
@@ -71,6 +72,7 @@ pub enum AccountError {
     UnknownSigner = 2,
     ThresholdNotMet = 3,
     UnsupportedContext = 4,
+    SignerAlreadyPresent = 5,
 }
 
 #[contracttype]
@@ -121,6 +123,28 @@ impl TwoOfThreeAccount {
             .instance()
             .get(&AccountKey::Threshold)
             .unwrap_or(0)
+    }
+
+    /// Replaces signer `old` with `new`, keeping the threshold. The account
+    /// authorizes its own call, so this goes through `__check_auth` with the
+    /// signers configured *before* the rotation: an institution rotates a key
+    /// with the keys it already trusts, and the escrow never takes part (#410).
+    pub fn rotate_signer(env: Env, old: BytesN<32>, new: BytesN<32>) -> Result<(), AccountError> {
+        env.current_contract_address().require_auth();
+        let mut signers: Vec<BytesN<32>> = env
+            .storage()
+            .instance()
+            .get(&AccountKey::Signers)
+            .ok_or(AccountError::NotInitialized)?;
+        if signers.contains(&new) {
+            return Err(AccountError::SignerAlreadyPresent);
+        }
+        let index = signers
+            .first_index_of(&old)
+            .ok_or(AccountError::UnknownSigner)?;
+        signers.set(index, new);
+        env.storage().instance().set(&AccountKey::Signers, &signers);
+        Ok(())
     }
 
     /// The `Context` list from the most recent successful `__check_auth`.
@@ -311,8 +335,19 @@ struct Scene {
 impl Scene {
     /// Deploys all three parties as account contracts. `buyer_threshold` and
     /// `cooperative_threshold` let each test put the 2-of-3 policy on the
-    /// party under test while the others use a simple 1-of-1 wallet.
+    /// party under test while the others use a simple 1-of-1 wallet. The
+    /// warehouse operator is a 1-of-1 wallet.
     fn new(buyer_threshold: u32, cooperative_threshold: u32) -> Self {
+        Self::with_operator(buyer_threshold, cooperative_threshold, 1)
+    }
+
+    /// Like [`Scene::new`], with the warehouse operator's policy chosen too:
+    /// a threshold above 1 deploys it as a 3-signer account (#410).
+    fn with_operator(
+        buyer_threshold: u32,
+        cooperative_threshold: u32,
+        operator_threshold: u32,
+    ) -> Self {
         let env = Env::new_with_config(EnvTestConfig {
             capture_snapshot_at_drop: false,
         });
@@ -322,7 +357,8 @@ impl Scene {
 
         let buyer = Party::deploy(&env, 1, 3, buyer_threshold);
         let cooperative = Party::deploy(&env, 11, 3, cooperative_threshold);
-        let warehouse = Party::deploy(&env, 21, 1, 1);
+        let operator_signers = if operator_threshold > 1 { 3 } else { 1 };
+        let warehouse = Party::deploy(&env, 21, operator_signers, operator_threshold);
 
         let token_admin = Address::generate(&env);
         let sac = env.register_stellar_asset_contract_v2(token_admin);
@@ -615,6 +651,53 @@ impl Scene {
     fn settle(&self) {
         self.env.set_auths(&[]);
         self.contract.settle();
+    }
+
+    /// An auth entry for the warehouse operator signed by exactly `keys`,
+    /// which may include a rotated-in key the `Party` does not list, or a
+    /// rotated-out one it still does.
+    fn operator_entry(
+        &self,
+        fn_name: &str,
+        args: Vec<Val>,
+        keys: &[&SigningKey],
+    ) -> SorobanAuthorizationEntry {
+        let invoke = MockAuthInvoke {
+            contract: &self.contract_id,
+            fn_name,
+            args,
+            sub_invokes: &[],
+        };
+        authorization_entry_with_keys(
+            &self.env,
+            &self.warehouse.account,
+            &invoke,
+            self.next_nonce(),
+            keys,
+        )
+    }
+
+    /// Rotates the operator account's signer `old` to `new`, authorized by
+    /// `keys` from the account's current signer set. The invocation is on the
+    /// account contract itself, not the escrow.
+    fn rotate_operator_signer(&self, old: &SigningKey, new: &SigningKey, keys: &[&SigningKey]) {
+        let old = BytesN::from_array(&self.env, &old.verifying_key().to_bytes());
+        let new = BytesN::from_array(&self.env, &new.verifying_key().to_bytes());
+        let invoke = MockAuthInvoke {
+            contract: &self.warehouse.account,
+            fn_name: "rotate_signer",
+            args: (old.clone(), new.clone()).into_val(&self.env),
+            sub_invokes: &[],
+        };
+        let entry = authorization_entry_with_keys(
+            &self.env,
+            &self.warehouse.account,
+            &invoke,
+            self.next_nonce(),
+            keys,
+        );
+        self.env.set_auths(&[entry]);
+        self.warehouse.client(&self.env).rotate_signer(&old, &new);
     }
 }
 
@@ -987,4 +1070,181 @@ fn unknown_signer_is_rejected_even_with_a_valid_signature() {
     );
     assert_eq!(s.contract.get_status(), Status::Draft);
     assert_eq!(s.token.balance(&s.buyer.account), TOTAL_AMOUNT);
+}
+
+// ---------- warehouse operator account under test ----------
+
+/// The warehouse operator is an institution, so its key realistically sits in
+/// a multisig or smart account (#410). Here it is a 2-of-3 account through the
+/// operator's whole role: `mark_checkpoint`, a dispute it flags itself and the
+/// unanimous `resolve_dispute`, then `confirm_delivery` and settlement. Midway
+/// through, after the checkpoint, the account rotates one of its three
+/// signers, and the commitment carries on with the new key.
+///
+/// What this shows a client integrating a smart-account operator:
+///
+/// * **The escrow never sees the keys.** It stores the account's C-address
+///   and calls `warehouse_operator.require_auth()`. Rotating a signer is a
+///   call on the account contract alone, authorized by the signers it already
+///   had, and needs no `reassign_operator` and no consent from the buyer or
+///   the cooperative. The commitment's `warehouse_operator` is unchanged.
+/// * **The auth entry is the account's, not an ed25519 signature.** The
+///   credentials are `SorobanCredentials::Address` for the C-address, with the
+///   account's own nonce and expiration ledger, and `signature` is whatever
+///   type the account's `__check_auth` takes (`AccountApprovals` here). Each
+///   signer signs the same `HashIdPreimage::SorobanAuthorization` payload; a
+///   client collects the approvals before submitting.
+/// * **Simulate again once signed.** Recording-mode simulation returns the
+///   entry unsigned and does not run `__check_auth`, so its resource estimate
+///   leaves out the account's own storage reads and signature checks. A
+///   client should re-simulate with the signed entry, or add a margin, before
+///   submitting an operator call.
+/// * **A rotated-out key stops counting at once.** An entry signed before the
+///   rotation by a key that has been removed is rejected by `__check_auth`
+///   (`UnknownSigner`), even though the signature itself is valid, so a client
+///   must not reuse pre-signed operator entries across a rotation.
+/// * **Each `require_auth` hands the account one context**, the escrow call
+///   itself: none of the operator's methods pulls tokens from the operator,
+///   so there is no nested `token.transfer` to approve (unlike the buyer's
+///   `lock` and `fund_remainder`).
+#[test]
+fn two_of_three_operator_completes_the_lifecycle_across_a_signer_rotation() {
+    let s = Scene::with_operator(1, 1, 2);
+    s.initialize(1);
+    s.lock(1);
+    s.release_advance_1();
+    s.claim_advance_1();
+
+    // One of three operator signatures is not enough for the checkpoint.
+    let before = s.contract.get_status();
+    let one = s.entry(&s.warehouse, "mark_checkpoint", Vec::new(&s.env), &[], 1);
+    s.env.set_auths(&[one]);
+    let rejected = s.contract.try_mark_checkpoint();
+    assert!(
+        matches!(rejected, Err(Err(_))),
+        "one of three operator signatures must be rejected, got {rejected:?}"
+    );
+    assert_eq!(s.contract.get_status(), before);
+
+    s.mark_checkpoint();
+    assert_eq!(s.contract.get_status(), Status::CheckpointPassed);
+    let contexts = s.warehouse.client(&s.env).last_contexts();
+    assert_eq!(
+        contexts.len(),
+        1,
+        "mark_checkpoint pulls no tokens: one context"
+    );
+    assert_context(
+        &contexts.get(0).unwrap(),
+        &s.contract_id,
+        "mark_checkpoint",
+        Vec::new(&s.env),
+        &s.env,
+    );
+
+    // Rotate signer 2 out mid-commitment, authorized by signers 0 and 1.
+    let keys = &s.warehouse.keys;
+    let replacement = SigningKey::from_bytes(&[24; 32]);
+    s.rotate_operator_signer(&keys[2], &replacement, &[&keys[0], &keys[1]]);
+    let signers = s.warehouse.client(&s.env).signers();
+    let replacement_pk = BytesN::from_array(&s.env, &replacement.verifying_key().to_bytes());
+    let removed_pk = BytesN::from_array(&s.env, &keys[2].verifying_key().to_bytes());
+    assert!(signers.contains(&replacement_pk));
+    assert!(!signers.contains(&removed_pk));
+    assert_eq!(s.warehouse.client(&s.env).threshold(), 2);
+    // The escrow's view of the operator does not change.
+    assert_eq!(
+        s.contract.get_commitment().warehouse_operator,
+        s.warehouse.account
+    );
+
+    s.release_advance_2();
+    s.claim_advance_2();
+    s.ready_for_delivery();
+    s.fund_remainder(1);
+    let ready = s.contract.get_status();
+
+    // The operator flags a dispute, signing with the new key.
+    let flag_args: Vec<Val> = (
+        s.warehouse.account.clone(),
+        Option::<u32>::None,
+        Option::<BytesN<32>>::None,
+    )
+        .into_val(&s.env);
+    let flag = s.operator_entry("flag_dispute", flag_args, &[&replacement, &keys[1]]);
+    s.env.set_auths(&[flag]);
+    s.contract.flag_dispute(&s.warehouse.account, &None, &None);
+    assert_eq!(s.contract.get_status(), Status::Disputed);
+
+    // Unanimous resolution: buyer and cooperative 1-of-1, operator 2-of-3
+    // with the new key.
+    let args = Vec::new(&s.env);
+    let buyer = s.entry(&s.buyer, "resolve_dispute", args.clone(), &[], 1);
+    let coop = s.entry(&s.cooperative, "resolve_dispute", args.clone(), &[], 1);
+    let operator = s.operator_entry("resolve_dispute", args, &[&keys[0], &replacement]);
+    s.env.set_auths(&[buyer, coop, operator]);
+    s.contract.resolve_dispute();
+    assert_eq!(s.contract.get_status(), ready);
+
+    // The rotated-out key no longer counts, even alongside a current signer
+    // and with a valid signature over the real payload.
+    let confirm_args: Vec<Val> = (CONTRACTED_QUANTITY, 0u32).into_val(&s.env);
+    let stale = s.operator_entry(
+        "confirm_delivery",
+        confirm_args.clone(),
+        &[&keys[0], &keys[2]],
+    );
+    s.env.set_auths(&[stale]);
+    let rejected = s.contract.try_confirm_delivery(&CONTRACTED_QUANTITY, &0);
+    assert!(
+        matches!(rejected, Err(Err(_))),
+        "a rotated-out operator key must not count toward the threshold, got {rejected:?}"
+    );
+    assert_eq!(s.contract.get_status(), ready);
+
+    let confirm = s.operator_entry("confirm_delivery", confirm_args, &[&replacement, &keys[1]]);
+    s.env.set_auths(&[confirm]);
+    s.contract.confirm_delivery(&CONTRACTED_QUANTITY, &0);
+    assert_eq!(s.contract.get_status(), Status::Delivered);
+
+    s.settle();
+    assert_eq!(s.contract.get_status(), Status::Settled);
+    assert_eq!(s.token.balance(&s.contract_id), 0);
+    assert_eq!(
+        s.token.balance(&s.cooperative.account),
+        2 * (TOTAL_AMOUNT * 1_500 / 10_000) + remainder_amount()
+    );
+}
+
+/// The rotation itself is gated by the account's own threshold: one current
+/// signer cannot swap a key in, so a single stolen operator key cannot rotate
+/// the others out and take the account over.
+#[test]
+fn operator_signer_rotation_needs_the_account_threshold() {
+    let s = Scene::with_operator(1, 1, 2);
+    let keys = &s.warehouse.keys;
+    let attacker = SigningKey::from_bytes(&[99; 32]);
+    let old = BytesN::from_array(&s.env, &keys[1].verifying_key().to_bytes());
+    let new = BytesN::from_array(&s.env, &attacker.verifying_key().to_bytes());
+    let invoke = MockAuthInvoke {
+        contract: &s.warehouse.account,
+        fn_name: "rotate_signer",
+        args: (old.clone(), new.clone()).into_val(&s.env),
+        sub_invokes: &[],
+    };
+    let entry = authorization_entry_with_keys(
+        &s.env,
+        &s.warehouse.account,
+        &invoke,
+        s.next_nonce(),
+        &[&keys[0]],
+    );
+    s.env.set_auths(&[entry]);
+    let rejected = s.warehouse.client(&s.env).try_rotate_signer(&old, &new);
+    assert!(
+        matches!(rejected, Err(Err(_))),
+        "one of three signatures must not rotate a signer, got {rejected:?}"
+    );
+    assert!(s.warehouse.client(&s.env).signers().contains(&old));
+    assert!(!s.warehouse.client(&s.env).signers().contains(&new));
 }

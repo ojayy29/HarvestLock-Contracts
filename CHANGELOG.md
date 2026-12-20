@@ -21,6 +21,65 @@ anything that depends on one still existing.
 
 ## [Unreleased]
 
+**Warehouse receipt registry and its events (#409)**: a new
+`contracts/receipts` crate holds lots of stored grain. Each lot has an
+operator, depositor, commodity, quantity, grade, intake time, evidence hash
+and a status (`Stored`, `Pledged`, `Delivered`, `Released`). Registered
+operators issue, deliver and release lots. Owners pledge, split and redeem
+them, and pledgees release their pledges. Every transition publishes one
+event: `lot_issued`, `lot_pledged`, `lot_unpledged`, `lot_delivered`,
+`lot_released`, `lot_split`, `lot_tokenized` and `operator_set`. Their shapes
+are pinned in `contracts/receipts/events.snapshot`, and
+`tests/event_cost.rs` measures each transition. `docs/receipts-events.md`
+documents the events and a suggested Postgres schema for indexers. The
+registry is the minimum #408 and #409 need; the full scope of #399 (budget
+numbers, bindings, TTL design doc) is not covered here.
+
+**Tokenized receipts (#408)**: a new `contracts/receipt-token` crate is a
+SEP-41 token for one lot. Its decimals are 0, and only the registry mints and
+retires it. `tokenize` mints the lot's quantity to the depositor. Holder
+transfers and burns are refused while the lot is not `Stored`, so a pledged
+lot's tokens cannot leave the pledger. `redeem` and delivery under a pledge
+retire the outstanding supply. `docs/receipt-tokens.md` covers the design
+and a regulatory note on receipt tokens and securities (PRD §4.5).
+
+**Quality evidence on delivery (#411)** — `confirm_delivery_with_evidence`
+does what `confirm_delivery` does and also commits a `DeliveryEvidence
+{ moisture_bp, aflatoxin_ppb, evidence_hash }`: the moisture reading in basis
+points (at most 10 000), the aflatoxin result in parts per billion (at most
+1 000 000 000) and the SHA-256 of the lab sheet (not all zeros). Out-of-bounds
+evidence returns the new `InvalidDeliveryEvidence` (134) before the operator's
+signature is asked for. The evidence is stored once, shown as
+`delivery.evidence` by `get_commitment_view` (schema 4 → 5), and carried in
+`delivery_confirmed`, whose data map gains `evidence` (`Void` after a plain
+`confirm_delivery`). Settlement is unchanged.
+
+**Advances paid per member, a live entitlement view, and payout property and
+limit tests (#384–#387)** — builds on Rungs 2 and 3 below. With an allocation
+root, claiming an advance tranche (`claim_advance_1`/`_2`, `claim_advance`,
+`claim_all_open_tranches`) now splits it like the settlement: the cooperative
+is paid its part and the members' part stays in the contract, announced by the
+new `member_advance_funded` event ahead of the unchanged `tranche_claimed`.
+The member pool is one running total, so a member's entitlement is their
+floored share of everything funded. `claim_share` works from the first advance
+on, paying what is new each time (`NothingToClaim` when nothing is), and the
+first claim after the commitment ends is final; `push_shares` pays only the
+rest. Tokens held for members are excluded from every principal formula, and a
+commitment that ends unsettled after an advance gives its members a full claim
+window from the end; `sweep_member_pool` works in any ended status. New view
+`get_member_entitlement(member_hash)` returns a member's share, advance
+received, projected range and what they have been paid, from the contract's
+own arithmetic, in every status (`MemberNotInAllocation` for an unknown
+member). `member_share` no longer overflows near `MAX_TOTAL_AMOUNT`. New
+errors 132–133. **Behaviour change at Rungs 2/3:** the cooperative's advance
+receipts shrink to its part, and every member's total grows by their share of
+the advances. Rung 1 is unchanged. New tests: `member_advances`,
+`member_entitlement`, the `member_payout_conservation` property test (fixed
+seed in CI, a nightly high-iteration run in `member-payouts-nightly.yml`) and
+`member_payout_limits`, which fails above 80% of any per-transaction limit.
+Details: [`docs/transparency-ladder.md`](./docs/transparency-ladder.md) §7a,
+[`docs/gas-costs.md`](./docs/gas-costs.md).
+
 **Transparency Ladder Rung 3, the rung as a term, and the rounding disclosure
 (#376–#379)** — builds on the Rung 2 pool below. `CommitmentTerms` gains
 `payout_rung` (`Transparent` | `MemberClaims` | `DirectByDefault`),

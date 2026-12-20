@@ -147,3 +147,6 @@ InvalidSlippageBps = 128
 SwapSlippageBreached = 129
 SwapNotConfigured = 130
 RouterUnavailable = 131
+NothingToClaim = 132
+MemberNotInAllocation = 133
+InvalidDeliveryEvidence = 134

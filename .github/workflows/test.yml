@@ -376,6 +376,35 @@ jobs:
         working-directory: contracts/escrow
         run: cargo test --test window_overflow --verbose
 
+  member-payout-conservation:
+    name: "#386 member payout conservation"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      # Property test, fixed seed: members' payouts plus the cooperative's
+      # remainder always equal the cooperative's share, in push and pull
+      # modes, whatever the claim order. A pull request sees the same cases
+      # every time; the nightly workflow (member-payouts-nightly.yml) explores
+      # fresh seeds at many more cases.
+      - name: cargo test --test member_payout_conservation
+        working-directory: contracts/escrow
+        run: cargo test --locked --test member_payout_conservation --verbose
+
   build-wasm:
     name: stellar contract build
     # Pinned, not floating `ubuntu-latest`: this job's native build

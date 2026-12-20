@@ -99,9 +99,11 @@ Rung 2 adds four entries to the escrow and changes none that exist.
 | Key | Storage | Type | Written by | Lifetime |
 |---|---|---|---|---|
 | `AllocationRoot` | instance | `AllocationCommitment { root, member_count, total_share_bps }` | `set_allocation_root`, `Draft` only, cooperative-gated | For the commitment's life |
-| `MemberPoolFunded` | instance | `i128` | `settle` | For the commitment's life — it is the denominator every claim divides by |
-| `MemberPool` | instance | `MemberPool { remaining, claim_deadline, claimed_count }` | `settle`, each `claim_share` | Removed by `sweep_member_pool` |
-| `MemberClaimed(member_hash)` | persistent | `bool` | `claim_share` | One entry per member who has claimed |
+| `MemberPoolFunded` | instance | `i128` | each advance claim (#384), `settle` | For the commitment's life — the running total every claim divides |
+| `MemberPool` | instance | `MemberPool { remaining, claim_deadline, claimed_count }` | each advance claim, `settle`, each `claim_share` | From the first payment into it; removed by `sweep_member_pool` |
+| `MemberClaimed(member_hash)` | persistent | `bool` | `claim_share` once the commitment has ended, `push_shares` | One entry per member who has been paid in full |
+| `MemberPaid(member_hash)` | persistent | `i128` | `claim_share` before the commitment ends (#384) | One entry per member who claimed an advance share early |
+| `MemberEarlyClaims` | instance | `bool` | the first early claim (#384) | Set once; until then final claims and pushes skip the `MemberPaid` read |
 
 Rung 3 adds two more, and the rung itself is a term (#378, #379):
 
@@ -222,17 +224,16 @@ rather than `== 10_000` (the current `set_allocation` already allows a
 cooperative to keep a residual). So:
 
 ```
-member_pool   = settlement_payment * sum(share_bps) / 10_000     // floor
+part(payment) = payment * sum(share_bps) / 10_000                // floor (Rung 3: payment - margin)
+member_pool   = part(advance_1) + part(advance_2) + ... + part(settlement_payment)
 claim_i       = member_pool * share_bps_i / sum(share_bps)       // floor
-cooperative   = settlement_payment - member_pool                 // exact
+cooperative   = each payment - part(payment)                     // exact
 ```
 
-`settlement_payment` is what `settle` pays the cooperative — the remainder
-after the advance tranches, not the commitment's `total_amount`. The advances
-were disbursed cycles earlier and have already left escrow, so `settle` could
-not re-allocate them even if the policy wanted to. A cooperative that wants
-members to share in the advances pays them from its own advance receipts,
-off chain, exactly as at Rung 1.
+Each payment to the cooperative's side — every advance tranche as it is
+claimed, and the settlement — is split by the same rule, and the members'
+parts accumulate in one pool (§7a). `settlement_payment` is what `settle`
+pays: the remainder after the advance tranches, not `total_amount`.
 
 **Every division floors, and the remainder stays in the pool.** Three
 properties follow, and all three are required:
@@ -252,6 +253,52 @@ Note the second division is by `sum(share_bps)`, not by `10_000`: a cooperative
 keeping a residual must not also dilute its members' shares of what it did
 allocate.
 
+### 7a. Advances are paid per member too (#384)
+
+Advances are the money farmers need most, before harvest, and PRD "Lead
+absconds with advance" names tranching as the mitigation. So at Rungs 2 and 3
+the advance follows the same split as the settlement: claiming a tranche pays
+the cooperative its part and keeps the members' part in the contract, in the
+same pool. An earlier version of this section said `settle` could not
+re-allocate the advances because they had already left escrow; that is still
+true, which is why the split happens when the tranche is claimed instead.
+
+- **One running pool, not one pool per payment.** `MemberPoolFunded` is the
+  total of every payment's members' part, and a member's entitlement is
+  `floor(MemberPoolFunded × share_bps / sum(share_bps))` at any moment. A
+  claim pays that less what the member has already been paid
+  (`MemberPaid`). So claiming early, late, once or three times ends in the
+  same total, and properties 1–3 above hold across the whole season rather
+  than per payment: the floor is taken once, over the total.
+- **Claiming before the end.** `claim_share` works from the first advance
+  claim on. Before the commitment ends a claim pays the member's share of the
+  advances funded so far and does not mark them claimed; with nothing new it
+  is refused with `NothingToClaim`. The first claim after the commitment has
+  ended is the member's last. Push (§14) also pays only the rest.
+- **The tranche is still "claimed".** `claimed_by_coop`, the settlement
+  formula and `get_receivable_view` count the whole tranche, because the
+  cooperative's side was paid it; only where it went changed.
+  `TrancheClaimed.amount` is the whole tranche, preceded by
+  `MemberAdvanceFunded` with the members' part.
+- **Never principal.** Tokens held for members are left out of every
+  principal formula (`escrow_principal`, `liquid_principal`), so a
+  cancellation, default, forfeiture or split after an advance pays out the
+  deal's principal and leaves the members' part where it is.
+- **Rung 1 is unchanged.** Without a root the whole tranche goes to the
+  cooperative, as before.
+
+**Vouchers.** The API's voucher design (HarvestLock `docs/voucher-proposal.md`
+§3.2) issues per-member vouchers when it observes an advance claim, sized
+`tranche_amount × share_bps / 10_000`, backed by the advance in the
+cooperative's wallet. At Rungs 2/3 that backing is no longer in the
+cooperative's wallet: each member can claim their part themselves. An API
+following the proposal should read `MemberAdvanceFunded` alongside
+`TrancheClaimed`, issue cooperative-backed vouchers only for
+`TrancheClaimed.amount - MemberAdvanceFunded.amount`, and treat a member's
+own part as claimable on chain (`get_member_entitlement`'s
+`advance_received`). Rung 1, where the proposal's model is unchanged, is still
+every commitment that has not opted in.
+
 ## 8. Departed members, and members who never claim
 
 The root is fixed at `Draft`. A member who leaves the cooperative afterwards
@@ -264,8 +311,13 @@ publishes a different root — before `lock`, like every other term.
 Unclaimed shares are therefore inevitable: departed members, lost keys, members
 who simply never act. The policy:
 
-- **A claim window of `claim_window_secs` from `settle`**, reusing the window
-  the commitment already carries rather than introducing a fourth duration.
+- **A claim window of `claim_window_secs` from the end of the commitment**,
+  reusing the window the commitment already carries rather than introducing a
+  fourth duration. Normally the end is `settle`. A commitment that is
+  cancelled, defaults or is forfeited after an advance funded the pool
+  (§7a) ends too, and its members get the same window from that moment.
+  Before the end nothing can be swept, so a claim is never refused for
+  lateness.
 - **After it closes, `sweep_member_pool` pays the remainder to the cooperative
   wallet.** Permissionless, because the recipient is fixed and anyone may
   finish the commitment's accounting. The cooperative then owes those members
@@ -286,6 +338,7 @@ their recourse is the cooperative either way.
 |---|---|---|---|
 | `AllocationRootSet` | — | `root: BytesN<32>`, `member_count: u32` | `set_allocation_root` |
 | `MemberPoolFunded` | — | `amount: i128`, `total_share_bps: u32` | `settle`, when a root is set |
+| `MemberAdvanceFunded` | `tranche` | `amount: i128`, `pool_funded: i128` | each advance claim, when a root is set (§7a) |
 | `ShareClaimed` | `member_hash`, `wallet` | `amount: i128`, `pool_remaining: i128` | `claim_share` |
 | `SharePushed` | `member_hash`, `wallet` | `amount: i128` | `push_shares` (Rung 3) |
 | `ShareToCooperative` | `member_hash` | `amount: i128` | `push_shares` (Rung 3), for a member whose leaf names the cooperative (§14) |
@@ -315,7 +368,9 @@ none, so a Rung 1 indexer keeps working against a Rung 2 commitment.
 | Proof does not reconstruct the root | `InvalidProof` | The only safe answer; the contract cannot tell a wrong proof from a wrong leaf |
 | Correct proof, signer is not `wallet` | auth failure (host) | Refused before any state is read, by `wallet.require_auth()` |
 | Member claims twice | `AlreadyClaimed` | `Claimed(member_hash)` is checked before the transfer, not after |
-| Claim before `settle` | `InvalidState` | There is no pool to draw on; `claim_share` accepts `Settled` only |
+| Claim before any payment into the pool | `InvalidState` | There is no pool to draw on |
+| Claim before the end with nothing new since the member's last claim | `NothingToClaim` | §7a; distinct from `AlreadyClaimed`, which is final |
+| Sweep before the commitment has ended | `InvalidState` | Advance shares stay claimable for as long as the deal runs (§8) |
 | Claim after the window | `ClaimWindowClosed` | Distinct from `AlreadyClaimed` so a member's wallet can tell them which happened |
 | Claim after the sweep | `ClaimWindowClosed` | The pool entry is gone; the same error rather than a confusing `InvalidState` |
 | `settle` with no root set | Rung 1 behaviour, no error | Opting out is the default, not a mistake |

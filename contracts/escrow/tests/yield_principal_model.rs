@@ -442,7 +442,11 @@ fn call(w: &World, op: &Life) -> bool {
 
 /// Brings a still-open lifecycle to some terminal path, the same on both
 /// twins, so every case ends with a full unwind.
-const FINISHERS: [Life; 8] = [
+///
+/// The two reclaims resolve tranches that were released but never claimed:
+/// a delivered commitment cannot `settle` until both are resolved, and once
+/// `Wait` has passed their windows only the buyer's reclaim can do it.
+const FINISHERS: [Life; 10] = [
     Life::Cancel,
     Life::Settle,
     Life::ResolveDisputeSplit(5_000),
@@ -451,6 +455,8 @@ const FINISHERS: [Life; 8] = [
     Life::ExpireDeliveryWindow,
     Life::ExpireDisputeWindow,
     Life::Wait(DELIVERY_WINDOW + REMAINDER_WINDOW + 1),
+    Life::ReclaimAdvance1,
+    Life::ReclaimAdvance2,
 ];
 
 /// Upper bound on yield distributions per case: the terminal path plus each
