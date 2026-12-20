@@ -1,0 +1,20 @@
+# Pinned serialized shape of every receipt registry event (issue #409).
+#
+# Each line is one #[contractevent]: its topic-0 name, the full topic
+# list in order, and the data map with key order preserved. Addresses
+# are shown as `Address`; every other value is pinned literally.
+# docs/receipts-events.md describes each event and an indexer schema.
+#
+# A change to this file is an event-shape change and breaks indexers.
+# Regenerate with:
+#
+#   BLESS_EVENTS_SNAPSHOT=1 cargo test -p harvestlock-receipts --test events_snapshot
+#
+lot_issued topics=[Symbol(lot_issued), U64(7), Address] data=Map({Symbol(commodity): Symbol(maize), Symbol(depositor): Address, Symbol(evidence_hash): Bytes(<32 bytes>), Symbol(grade): U32(2), Symbol(intake_at): U64(1767225600), Symbol(quantity): I128(0,10000)})
+lot_pledged topics=[Symbol(lot_pledged), U64(7), Address] data=Map({Symbol(pledged_by): Address, Symbol(quantity): I128(0,10000)})
+lot_unpledged topics=[Symbol(lot_unpledged), U64(7), Address] data=Map({Symbol(owner): Address})
+lot_delivered topics=[Symbol(lot_delivered), U64(7), Address] data=Map({Symbol(quantity): I128(0,10000)})
+lot_released topics=[Symbol(lot_released), U64(7)] data=Map({Symbol(quantity): I128(0,10000), Symbol(redeemed): Bool(false), Symbol(to): Address})
+lot_split topics=[Symbol(lot_split), U64(7), U64(8)] data=Map({Symbol(quantity): I128(0,2500), Symbol(remaining): I128(0,7500)})
+lot_tokenized topics=[Symbol(lot_tokenized), U64(7), Address] data=Map({Symbol(holder): Address, Symbol(quantity): I128(0,10000)})
+operator_set topics=[Symbol(operator_set), Address] data=Map({Symbol(enabled): Bool(true)})

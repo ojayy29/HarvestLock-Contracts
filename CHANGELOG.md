@@ -21,6 +21,28 @@ anything that depends on one still existing.
 
 ## [Unreleased]
 
+**Warehouse receipt registry and its events (#409)**: a new
+`contracts/receipts` crate holds lots of stored grain. Each lot has an
+operator, depositor, commodity, quantity, grade, intake time, evidence hash
+and a status (`Stored`, `Pledged`, `Delivered`, `Released`). Registered
+operators issue, deliver and release lots. Owners pledge, split and redeem
+them, and pledgees release their pledges. Every transition publishes one
+event: `lot_issued`, `lot_pledged`, `lot_unpledged`, `lot_delivered`,
+`lot_released`, `lot_split`, `lot_tokenized` and `operator_set`. Their shapes
+are pinned in `contracts/receipts/events.snapshot`, and
+`tests/event_cost.rs` measures each transition. `docs/receipts-events.md`
+documents the events and a suggested Postgres schema for indexers. The
+registry is the minimum #408 and #409 need; the full scope of #399 (budget
+numbers, bindings, TTL design doc) is not covered here.
+
+**Tokenized receipts (#408)**: a new `contracts/receipt-token` crate is a
+SEP-41 token for one lot. Its decimals are 0, and only the registry mints and
+retires it. `tokenize` mints the lot's quantity to the depositor. Holder
+transfers and burns are refused while the lot is not `Stored`, so a pledged
+lot's tokens cannot leave the pledger. `redeem` and delivery under a pledge
+retire the outstanding supply. `docs/receipt-tokens.md` covers the design
+and a regulatory note on receipt tokens and securities (PRD §4.5).
+
 **Quality evidence on delivery (#411)** — `confirm_delivery_with_evidence`
 does what `confirm_delivery` does and also commits a `DeliveryEvidence
 { moisture_bp, aflatoxin_ppb, evidence_hash }`: the moisture reading in basis
