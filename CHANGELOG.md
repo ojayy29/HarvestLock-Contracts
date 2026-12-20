@@ -21,6 +21,17 @@ anything that depends on one still existing.
 
 ## [Unreleased]
 
+**Quality evidence on delivery (#411)** — `confirm_delivery_with_evidence`
+does what `confirm_delivery` does and also commits a `DeliveryEvidence
+{ moisture_bp, aflatoxin_ppb, evidence_hash }`: the moisture reading in basis
+points (at most 10 000), the aflatoxin result in parts per billion (at most
+1 000 000 000) and the SHA-256 of the lab sheet (not all zeros). Out-of-bounds
+evidence returns the new `InvalidDeliveryEvidence` (134) before the operator's
+signature is asked for. The evidence is stored once, shown as
+`delivery.evidence` by `get_commitment_view` (schema 4 → 5), and carried in
+`delivery_confirmed`, whose data map gains `evidence` (`Void` after a plain
+`confirm_delivery`). Settlement is unchanged.
+
 **Advances paid per member, a live entitlement view, and payout property and
 limit tests (#384–#387)** — builds on Rungs 2 and 3 below. With an allocation
 root, claiming an advance tranche (`claim_advance_1`/`_2`, `claim_advance`,

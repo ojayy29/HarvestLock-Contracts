@@ -19,9 +19,9 @@ use common::*;
 use harvestlock_escrow::PayoutRung;
 use harvestlock_escrow::{
     panel_commitment, Action, ActionDeadline, AllocationMember, ArbiterConfig, AuthParty,
-    CommitmentTerms, DepegConfig, DisputeReason, Error, EscalationConfig, EscrowContract,
-    EscrowContractClient, LossBearer, OracleConfig, PanelConfig, PanelVote, RulingOutcome, Status,
-    YieldConfig, YieldRecipient,
+    CommitmentTerms, DeliveryEvidence, DepegConfig, DisputeReason, Error, EscalationConfig,
+    EscrowContract, EscrowContractClient, LossBearer, OracleConfig, PanelConfig, PanelVote,
+    RulingOutcome, Status, YieldConfig, YieldRecipient,
 };
 use soroban_sdk::testutils::{Address as _, EnvTestConfig, Ledger as _};
 use soroban_sdk::{token, Address, BytesN, ConversionError, Env, InvokeError, Symbol, Vec};
@@ -686,6 +686,7 @@ enum Call {
     ExpireRemainder,
     ReclaimNondelivery,
     ConfirmDelivery,
+    ConfirmDeliveryWithEvidence,
     Settle,
     ResolveFx,
     RefreshFx,
@@ -741,6 +742,7 @@ impl Call {
             Call::ExpireRemainder => "expire_remainder_window",
             Call::ReclaimNondelivery => "reclaim_on_nondelivery",
             Call::ConfirmDelivery => "confirm_delivery",
+            Call::ConfirmDeliveryWithEvidence => "confirm_delivery_with_evidence",
             Call::Settle => "settle",
             Call::ResolveFx => "resolve_fx_shortfall",
             Call::RefreshFx => "refresh_fx_quote_status",
@@ -820,6 +822,17 @@ fn invoke(call: Call, w: &World) -> Result<(), Error> {
         Call::ExpireRemainder => outcome(w.contract.try_expire_remainder_window()),
         Call::ReclaimNondelivery => outcome(w.contract.try_reclaim_on_nondelivery()),
         Call::ConfirmDelivery => outcome(w.contract.try_confirm_delivery(&CONTRACTED_QUANTITY, &0)),
+        Call::ConfirmDeliveryWithEvidence => {
+            outcome(w.contract.try_confirm_delivery_with_evidence(
+                &CONTRACTED_QUANTITY,
+                &0,
+                &DeliveryEvidence {
+                    moisture_bp: 1_250,
+                    aflatoxin_ppb: 4,
+                    evidence_hash: BytesN::from_array(&w.env, &[0xAB; 32]),
+                },
+            ))
+        }
         Call::Settle => outcome(w.contract.try_settle()),
         Call::ResolveFx => outcome(w.contract.try_resolve_fx_shortfall()),
         Call::RefreshFx => outcome(w.contract.try_refresh_fx_quote_status()),
@@ -1555,6 +1568,7 @@ fn scenarios() -> std::vec::Vec<Scenario> {
             absent: vec![
                 absent(Call::ExpireRemainder, Error::RemainderWindowNotPassed),
                 absent(Call::ConfirmDelivery, Error::RemainderNotFunded),
+                absent(Call::ConfirmDeliveryWithEvidence, Error::RemainderNotFunded),
                 absent(Call::Settle, Error::InvalidState),
             ],
         },
@@ -1586,6 +1600,7 @@ fn scenarios() -> std::vec::Vec<Scenario> {
             absent: vec![
                 absent(Call::ExpireRemainder, Error::RemainderWindowNotPassed),
                 absent(Call::ConfirmDelivery, Error::RemainderNotFunded),
+                absent(Call::ConfirmDeliveryWithEvidence, Error::RemainderNotFunded),
                 absent(Call::Settle, Error::InvalidState),
                 absent(Call::ReclaimNondelivery, Error::DeliveryDeadlineNotPassed),
             ],
@@ -1618,6 +1633,7 @@ fn scenarios() -> std::vec::Vec<Scenario> {
             absent: vec![
                 absent(Call::FundRemainder, Error::RemainderWindowPassed),
                 absent(Call::ConfirmDelivery, Error::RemainderNotFunded),
+                absent(Call::ConfirmDeliveryWithEvidence, Error::RemainderNotFunded),
                 absent(Call::Settle, Error::InvalidState),
             ],
         },
@@ -1632,12 +1648,19 @@ fn scenarios() -> std::vec::Vec<Scenario> {
                     AuthParty::WarehouseOperator,
                     none(),
                 ));
+                v.push_back(act(
+                    &w.env,
+                    "confirm_delivery_with_evidence",
+                    AuthParty::WarehouseOperator,
+                    none(),
+                ));
                 push_pre_delivery_common(w, &mut v);
                 push_flag_dispute_pair(w, &mut v);
                 v
             },
             advertised: vec![
                 Call::ConfirmDelivery,
+                Call::ConfirmDeliveryWithEvidence,
                 Call::Cancel,
                 Call::Reassign,
                 Call::ReassignOperator,

@@ -163,7 +163,7 @@ indexed topic you want to narrow.
 | `arbiter_bond_forfeited` | `forfeit_arbiter_bond` | after a no-show arbiter's bond is forfeited and fees are refunded |
 | `fx_resolved` | `resolve_fx_shortfall` | once, after the oracle conversion is recorded |
 | `fx_quote_stale_changed` | `refresh_fx_quote_status` | only when the stale flag actually flips |
-| `delivery_confirmed` | `confirm_delivery` | after the operator's attestation |
+| `delivery_confirmed` | `confirm_delivery`, `confirm_delivery_with_evidence` | after the operator's attestation |
 | `allocation_recorded` | `set_allocation` | after the ledger is stored |
 | `allocation_root_set` | `set_allocation_root` | after the member wallet root is committed (#388) |
 | `member_pool_funded_event` | `settle` (Rungs 2/3) | when the members' part of the payment is held back as a claimable pool (#388, #378) |
@@ -411,10 +411,18 @@ shortfall refund).
 ### `delivery_confirmed`
 
 - Topics: `[symbol("delivery_confirmed"), grade_index: u32 @topic]`
-- Data: `{ delivered_quantity: u32, settlement_bps: u32 }`
-- Emitted by `confirm_delivery`. These three values are the trust anchor for
-  every downstream payout calculation; per-member allocation hashes stay
-  off-chain (see `docs/allocation-salt-analysis.md`).
+- Data: `{ delivered_quantity: u32, settlement_bps: u32, evidence: Option<DeliveryEvidence> }`
+- Emitted by `confirm_delivery` and `confirm_delivery_with_evidence`. These
+  three values are the trust anchor for every downstream payout calculation;
+  per-member allocation hashes stay off-chain (see
+  `docs/allocation-salt-analysis.md`).
+- `evidence` (#411) is `None` (`Void`) after `confirm_delivery`. After
+  `confirm_delivery_with_evidence` it is
+  `{ aflatoxin_ppb: u32, evidence_hash: BytesN<32>, moisture_bp: u32 }`: the
+  aflatoxin result in parts per billion, the SHA-256 of the lab sheet or other
+  documents kept off chain, and the moisture reading in basis points. Indexers
+  written before #411 that read the data map by key keep working; ones that
+  check the map's size must accept the third key.
 - RPC filter (all): `topics: [["AAAADwAAABJkZWxpdmVyeV9jb25maXJtZWQAAA=="]]`
 
 ### `allocation_recorded`

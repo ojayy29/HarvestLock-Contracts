@@ -476,6 +476,7 @@ fn delivery_confirmed_event_exact_match() {
         grade_index: 0,
         delivered_quantity: CONTRACTED_QUANTITY,
         settlement_bps: c.settlement_bps,
+        evidence: None,
     }
     .to_xdr(&w.env, &w.contract.address);
 

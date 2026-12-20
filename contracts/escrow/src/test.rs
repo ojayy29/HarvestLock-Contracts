@@ -5763,6 +5763,7 @@ fn delivery_confirmed_event(
         grade_index,
         delivered_quantity,
         settlement_bps,
+        evidence: None,
     }
     .to_xdr(&s.env, &s.contract.address)
 }

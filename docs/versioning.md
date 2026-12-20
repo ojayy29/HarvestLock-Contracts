@@ -114,7 +114,7 @@ storage struct `Commitment` itself, so adding a field for a storage reason is
 silently an ABI change for every indexer. `get_commitment_view` returns
 `CommitmentView` instead, with:
 
-- an explicit `schema_version` (currently `4`, mirroring
+- an explicit `schema_version` (currently `5`, mirroring
   `COMMITMENT_VIEW_SCHEMA_VERSION` in `lib.rs`). Version `2` is #270:
   `terms.delivery_deadline` became the agreed `terms.delivery_window_secs`,
   making `terms` the very same `CommitmentTerms` type `initialize` accepts;
@@ -129,7 +129,10 @@ silently an ABI change for every indexer. `get_commitment_view` returns
   `terms.payout_rung`, `terms.coop_margin_bps` and
   `terms.wallet_rebind_cooldown_secs` (see
   [commitment-schema-history.md](./commitment-schema-history.md) §15);
-  version-3 fields keep their meanings;
+  version-3 fields keep their meanings. Version `5` is #411: adds
+  `delivery.evidence` (`Option<DeliveryEvidence>`), `None` unless the
+  operator confirmed with `confirm_delivery_with_evidence`; version-4 fields
+  keep their meanings;
 - semantic sub-structs — `parties`, `terms`, `tranches`, `funding`,
   `delivery`, `fx`, `dispute` — instead of storage order;
 - a documented stability promise: fields are only added, removed, renamed, or
